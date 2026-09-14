@@ -123,20 +123,28 @@ async function openWrmd(rec, card) {
   result.textContent = "";
   hideStatusBar();
 
-  // Store the record for the content script to pick up
-  await chrome.storage.local.set({ pendingFill: rec });
+  try {
+    // Store the record for the content script to pick up
+    await chrome.storage.local.set({ pendingFill: rec });
 
-  // Open WRMD in a new tab (background service worker handles this)
-  chrome.runtime.sendMessage({ type: 'OPEN_WRMD' });
+    // Open WRMD in a new tab directly
+    await chrome.tabs.create({ url: 'https://wrmd.org/patients/create' });
 
-  // Update card to show it's in progress
-  card.classList.add("done");
-  result.textContent = "⏳ Filling form in new tab…";
-  result.classList.add("success");
-  btn.classList.add("hidden");
+    // Update card to show it's in progress
+    card.classList.add("done");
+    result.textContent = "⏳ Filling form in new tab…";
+    result.classList.add("success");
+    btn.classList.add("hidden");
 
-  // Close popup so user sees the new WRMD tab
-  window.close();
+    // Close popup so user sees the new WRMD tab
+    window.close();
+  } catch (err) {
+    btn.disabled = false;
+    btn.innerHTML = "Fill WRMD Form";
+    result.textContent = `Error: ${err.message}`;
+    result.classList.add("error");
+    console.error("openWrmd failed:", err);
+  }
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────

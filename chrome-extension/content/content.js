@@ -149,29 +149,24 @@ function showBanner(rec) {
     btn.disabled = true;
     btn.textContent = 'Saving…';
 
-    try {
-      const backendUrl = await getBackendUrl();
-      const resp = await fetch(`${backendUrl}/api/intake/mark-processed`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ row_index: rec.row_index }),
-      });
-      if (!resp.ok) throw new Error(`Server returned ${resp.status}`);
+    // Route through background service worker to avoid CORS restrictions
+    chrome.runtime.sendMessage({ type: 'MARK_PROCESSED', rowIndex: rec.row_index }, (response) => {
+      if (chrome.runtime.lastError || !response?.ok) {
+        const msg = chrome.runtime.lastError?.message || response?.error || 'Unknown error';
+        btn.disabled = false;
+        btn.textContent = '❌ Retry';
+        btn.title = msg;
+        return;
+      }
 
       btn.textContent = '✅ Done!';
       banner.style.background = '#4a7c3f';
+      chrome.storage.local.remove('pendingFill');
       setTimeout(() => {
         banner.remove();
         document.body.classList.remove('serc-banner-active');
       }, 1500);
-
-      // Clear the stored record
-      chrome.storage.local.remove('pendingFill');
-    } catch (err) {
-      btn.disabled = false;
-      btn.textContent = '❌ Retry';
-      btn.title = err.message;
-    }
+    });
   });
 }
 
