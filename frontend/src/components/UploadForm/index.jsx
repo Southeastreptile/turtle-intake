@@ -72,8 +72,8 @@ export default function UploadForm({ onExtracted }) {
     setLoading(true);
     setError(null);
     try {
-      const { extracted, warnings, taxa_candidates } = await extractIntakeData(selectedFile);
-      onExtracted(extracted, warnings, taxa_candidates || []);
+      const { extracted, warnings } = await extractIntakeData(selectedFile);
+      onExtracted(extracted, warnings);
     } catch (err) {
       const message =
         err.response?.data?.detail ||
@@ -334,11 +334,7 @@ export default function UploadForm({ onExtracted }) {
             component="span"
             onClick={() => {
               const today = new Date().toISOString().slice(0, 10);
-              onExtracted(
-                { common_name: '', admitted_at: today, disposition: 'Pending' },
-                [],
-                [],
-              );
+              onExtracted({ common_name: '', found_at: today }, []);
             }}
             sx={{
               color: 'primary.main',

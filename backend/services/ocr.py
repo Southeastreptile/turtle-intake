@@ -19,33 +19,45 @@ from utils.dates import parse_date
 logger = logging.getLogger(__name__)
 
 _PROMPT = """
-You are processing a wildlife intake form photograph from SERC (Southeastern Reptile Conservation).
+You are processing a SERC (Southeastern Reptile Conservation) wildlife intake form photograph.
 
-Extract the following fields from the handwritten and printed form. Return ONLY a valid JSON object — no markdown, no explanation, nothing else.
+The form has these fields (some may be blank or hard to read):
+- Animal Type/Species
+- Date found
+- Reason (checkboxes): Injured, Orphaned, Displaced, Sick, Nest or eggs, Other
+- Address or landmark (where the animal was found)
+- Your name (the rescuer's full name)
+- Phone
+- Your address (the rescuer's home address — may say "Same" or "N/A")
+- City or county (city/county where the animal was found)
+- Food or water given (checkbox: No or Yes + description)
+- What happened (free text describing circumstances)
 
-Fields:
-- common_name: species or common name of the animal (e.g. "Eastern Box Turtle")
-- admitted_at: intake/admission date in YYYY-MM-DD format
-- rescuer_first_name: first name of the person who found or rescued the animal
-- rescuer_last_name: last name of the rescuer
-- rescuer_phone: rescuer's phone number
-- rescuer_address: rescuer's street address
-- rescuer_city: rescuer's city
-- rescuer_postal_code: rescuer's ZIP/postal code
-- address_found: street address where the animal was found (only if different from rescuer address)
-- city_found: city where the animal was found (only if different from rescuer city)
-- found_at: date the animal was found in YYYY-MM-DD format (only if different from admitted_at)
-- reasons_for_admission: the checked/circled option — must be exactly one of: "Injured", "Orphaned", "Displaced", "Sick", "Other"
-- notes_about_rescue: free text notes about the rescue circumstances
-- care_by_rescuer: free text describing any care the rescuer provided before admission
+Extract these fields and return ONLY a valid JSON object with these keys:
+
+- common_name: species or common name (e.g. "Eastern Box Turtle", "Box Turtle")
+- found_at: date the animal was found, YYYY-MM-DD format (form uses M-D-YY, e.g. "9-10-26" = "2026-09-10")
+- rescuer_name: full name from "Your name" field (e.g. "Julie Smith", "Frank")
+- rescuer_phone: phone number (digits and punctuation as written)
+- rescuer_address: home address — use null if blank or "N/A"; use "same" if it says "Same"
+- address_found: street address or landmark where animal was found
+- city_found: city or county where animal was found
+- reason: exactly one of "Injured", "Orphaned", "Displaced", "Sick", "Nest or eggs", "Other" — whichever has a checkmark, X, or circle; null if none
+- what_happened: text from "What happened" field
+- food_or_water: null if "No" is checked or blank; otherwise the description from the "Yes, what:" line
 
 Rules:
-- Use null for any field that is blank, illegible, or not present on this form
-- Dates must be in YYYY-MM-DD format
-- For reasons_for_admission, look for a checkmark, X, circle, or tick mark next to one of the options
-- common_name and admitted_at are the most important fields — do your best to read them even if handwriting is difficult
+- Use null for any field that is blank, illegible, or absent
+- Dates must be YYYY-MM-DD; assume year 2026 for two-digit years like "26"
+- common_name is the most important field — do your best even if handwriting is difficult
 - Return only the raw JSON object, starting with { and ending with }
 """.strip()
+
+WRMD_FORM_URL = (
+    "https://wrmd.org/embed/public-animal-report-form/"
+    "9D9Nt4EneooYqSF2LIknuWWBCCtd799ujlYvMBqeNcv3xW7B/"
+)
+
 
 def extract_intake_fields(image_bytes: bytes) -> IntakeRecord:
     """
@@ -59,9 +71,7 @@ def extract_intake_fields(image_bytes: bytes) -> IntakeRecord:
     genai.configure(api_key=api_key)
     model = genai.GenerativeModel("gemini-3.1-pro-preview")
 
-    # Detect MIME type from magic bytes
     mime_type = _detect_mime(image_bytes)
-
     image_part = {
         "mime_type": mime_type,
         "data": base64.b64encode(image_bytes).decode("utf-8"),
@@ -88,32 +98,40 @@ def extract_intake_fields(image_bytes: bytes) -> IntakeRecord:
         logger.error("Failed to parse Gemini JSON: %s\nRaw: %s", exc, raw)
         raise RuntimeError(f"Gemini returned unparseable response: {exc}") from exc
 
-    # Normalise dates through parse_date so format is always YYYY-MM-DD
     def _date(val: str | None) -> str | None:
         if not val:
             return None
-        return parse_date(val) or val  # return as-is if already YYYY-MM-DD
+        return parse_date(val) or val
 
     def _str(val) -> str | None:
         return str(val).strip() if val else None
 
-    admitted_at = _date(data.get("admitted_at")) or ""
+    # Split "rescuer_name" into first / last
+    raw_name = _str(data.get("rescuer_name")) or ""
+    name_parts = raw_name.split(None, 1)
+    rescuer_first = name_parts[0] if name_parts else None
+    rescuer_last  = name_parts[1] if len(name_parts) > 1 else None
+
+    # "same" means rescuer address = where found
+    raw_addr = _str(data.get("rescuer_address"))
+    rescuer_address_same = (raw_addr or "").lower() in ("same", "same as above", "^")
+    rescuer_address = None if rescuer_address_same else (None if raw_addr in (None, "n/a", "N/A") else raw_addr)
+
+    found_at = _date(data.get("found_at")) or ""
 
     return IntakeRecord(
         common_name=_str(data.get("common_name")) or "",
-        admitted_at=admitted_at,
-        rescuer_first_name=_str(data.get("rescuer_first_name")),
-        rescuer_last_name=_str(data.get("rescuer_last_name")),
+        found_at=found_at,
+        rescuer_first_name=rescuer_first,
+        rescuer_last_name=rescuer_last,
         rescuer_phone=_str(data.get("rescuer_phone")),
-        rescuer_address=_str(data.get("rescuer_address")),
-        rescuer_city=_str(data.get("rescuer_city")),
-        rescuer_postal_code=_str(data.get("rescuer_postal_code")),
-        found_at=_date(data.get("found_at")) or admitted_at or None,
+        rescuer_address=rescuer_address,
+        rescuer_address_same_as_found=rescuer_address_same,
         address_found=_str(data.get("address_found")),
         city_found=_str(data.get("city_found")),
-        reasons_for_admission=_str(data.get("reasons_for_admission")),
-        notes_about_rescue=_str(data.get("notes_about_rescue")),
-        care_by_rescuer=_str(data.get("care_by_rescuer")),
+        reasons_for_admission=_str(data.get("reason")),
+        notes_about_rescue=_str(data.get("what_happened")),
+        care_by_rescuer=_str(data.get("food_or_water")),
     )
 
 
@@ -129,5 +147,4 @@ def _detect_mime(image_bytes: bytes) -> str:
         return "image/webp"
     if image_bytes[:4] == b"%PDF":
         return "application/pdf"
-    # Default to JPEG for HEIC and unknowns
     return "image/jpeg"
